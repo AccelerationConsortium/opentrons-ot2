@@ -37,7 +37,7 @@ RUN apt-get update && \
         build-essential wget ca-certificates pkg-config && \
     rm -rf /var/lib/apt/lists/*
 
-RUN wget -q https://mirrors.edge.kernel.org/pub/software/libs/libgpiod/libgpiod-1.6.3.tar.gz && \
+RUN wget -q https://cdn.kernel.org/pub/software/libs/libgpiod/libgpiod-1.6.3.tar.gz && \
     tar xzf libgpiod-1.6.3.tar.gz && \
     cd libgpiod-1.6.3 && \
     ./configure --prefix=/usr/local --enable-shared --disable-static && \

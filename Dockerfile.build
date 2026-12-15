@@ -81,7 +81,7 @@ FROM grpc-builder AS gpiod-builder
 # The tarball includes a pre-generated configure script — ./autogen.sh is not needed.
 # bindings/python/ has no setup.py (uses autotools); we write a minimal one that compiles
 # gpiodmodule.c against the installed libgpiod C library.
-RUN wget -q https://mirrors.edge.kernel.org/pub/software/libs/libgpiod/libgpiod-1.6.3.tar.gz && \
+RUN wget -q https://cdn.kernel.org/pub/software/libs/libgpiod/libgpiod-1.6.3.tar.gz && \
     tar xzf libgpiod-1.6.3.tar.gz && \
     cd libgpiod-1.6.3 && \
     ./configure --prefix=/usr/local --enable-shared --disable-static && \
