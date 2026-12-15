@@ -29,6 +29,11 @@ log = logging.getLogger(__name__)
 
 __version__ = version("unitelabs-opentrons-ot2")
 
+# robot-server's settings variable for its images directory. robot-server itself
+# ignores case here, but os.environ doesn't. We use the mixed case that Opentrons'
+# systemd units use, so the connector notices a value set the same way.
+ROBOT_SERVER_IMAGES_DIRECTORY_ENV = "OT_ROBOT_SERVER_images_directory"
+
 
 @dataclasses.dataclass
 class OpentronsOt2Config(ConnectorBaseConfig):
@@ -72,6 +77,15 @@ class OpentronsOt2Config(ConnectorBaseConfig):
 
     When set, uvicorn binds to 127.0.0.1 on this port instead of robot_server_uds.
     Useful for simulator/testing environments where a Unix socket is not needed.
+    """
+
+    robot_server_images_directory: str | None = None
+    """Directory where robot-server stores captured images when with_robot_server=True.
+
+    The stock OT-2 robot-server unit means to use ``/data/images``. When this is None
+    and ``OT_ROBOT_SERVER_images_directory`` isn't set in the environment, the connector
+    gives robot-server a temporary directory and removes it on shutdown. Without that,
+    robot-server creates a new temporary directory on every start and never removes it.
     """
 
     sila_server: SiLAServerConfig = dataclasses.field(
@@ -202,6 +216,7 @@ async def _create_app_with_robot_server(
     environment without robot-server installed.
     """
     import os
+    import tempfile
 
     import uvicorn
     from opentrons.hardware_control import API
@@ -213,6 +228,20 @@ async def _create_app_with_robot_server(
     if not config.use_simulator:
         os.environ.setdefault("RUNNING_ON_PI", "true")
         os.environ.setdefault("OT_SMOOTHIE_ID", "AMA")
+
+    # robot-server reads its images directory from this variable when its lifespan
+    # starts. If it's unset, robot-server makes a new temporary directory on every start
+    # and never removes it. With our TMPDIR on persistent storage, those piled up until
+    # the directory hit ext4's subdirectory limit and every start failed.
+    images_tmp: tempfile.TemporaryDirectory[str] | None = None
+    if config.robot_server_images_directory is not None:
+        os.environ.setdefault(ROBOT_SERVER_IMAGES_DIRECTORY_ENV, config.robot_server_images_directory)
+    elif ROBOT_SERVER_IMAGES_DIRECTORY_ENV not in os.environ:
+        # If startup fails before the cleanup at the end of this function, the
+        # TemporaryDirectory finalizer still removes the directory at interpreter exit.
+        images_tmp = tempfile.TemporaryDirectory(prefix="sila2-ot2-robot-server-images-")
+        os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] = images_tmp.name
+    log.info("robot-server images directory: %s", os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV])
 
     from robot_server.hardware import _hw_api_accessor, _init_task_accessor  # type: ignore[import]
     from robot_server.app import app as robot_server_app  # type: ignore[import]
@@ -280,6 +309,12 @@ async def _create_app_with_robot_server(
     # point 4 above) and binds the socket, which is the first moment those callbacks' own
     # dependencies (namely the task runner) are guaranteed ready.
     await uv_server.startup()
+    # When robot-server's lifespan startup fails, uvicorn logs the traceback and sets
+    # should_exit instead of raising. Without this check we'd fail a few lines later
+    # with "Task runner was not initialized", which hides the real cause.
+    if uv_server.should_exit:
+        msg = "robot-server failed to start. See the 'Application startup failed' traceback above."
+        raise RuntimeError(msg)
     await start_light_control_task(robot_server_app.state, proxy)
     await mark_light_control_startup_finished(robot_server_app.state, proxy)
     robot_server_task = asyncio.create_task(uv_server.main_loop())
@@ -334,3 +369,7 @@ async def _create_app_with_robot_server(
     # The shared HardwareControlAPI owns the modules it attached, so its clean_up()
     # closes their serial ports — the module-backed controllers do not own them.
     await shared_hardware.clean_up()
+
+    if images_tmp is not None:
+        images_tmp.cleanup()
+        del os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV]

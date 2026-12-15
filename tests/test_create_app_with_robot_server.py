@@ -13,7 +13,9 @@ Boundaries:
 
 import asyncio
 import contextlib
+import os
 import sys
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,12 +27,18 @@ _rs_app_mod = sys.modules.get("robot_server.app")
 if _rs_app_mod is None or not isinstance(getattr(_rs_app_mod, "app", None), MagicMock):
     pytest.skip("real robot_server installed; stub-based tests skipped", allow_module_level=True)
 
-from unitelabs.opentrons_ot2 import OpentronsOt2Config, create_app
+from unitelabs.opentrons_ot2 import ROBOT_SERVER_IMAGES_DIRECTORY_ENV, OpentronsOt2Config, create_app
 from unitelabs.opentrons_ot2.features import CalibrationFeature, MotionControlFeature, PipetteFeature
 from unitelabs.opentrons_ot2.io import HardwareProxy
 
 
 _CONFIG = OpentronsOt2Config(use_simulator=False, with_robot_server=True, robot_server_uds="/run/aiohttp.sock")
+
+
+@pytest.fixture(autouse=True)
+def _clear_images_directory_env(monkeypatch):
+    """Start each test without OT_ROBOT_SERVER_images_directory set."""
+    monkeypatch.delenv(ROBOT_SERVER_IMAGES_DIRECTORY_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +65,7 @@ async def _run(config=_CONFIG, module_ports=None):
     mock_uv_server.startup = AsyncMock()
     mock_uv_server.main_loop = AsyncMock()
     mock_uv_server.shutdown = AsyncMock()
+    mock_uv_server.should_exit = False
     mock_connector = MagicMock()
     registered = []
     mock_connector.register.side_effect = registered.append
@@ -122,7 +131,7 @@ async def test_hardware_built_on_configured_port():
         patch("unitelabs.opentrons_ot2.Connector", return_value=MagicMock()),
         patch(
             "uvicorn.Server",
-            return_value=MagicMock(startup=AsyncMock(), main_loop=AsyncMock(), shutdown=AsyncMock()),
+            return_value=MagicMock(startup=AsyncMock(), main_loop=AsyncMock(), shutdown=AsyncMock(), should_exit=False),
         ),
         patch("uvicorn.Config"),
     ):
@@ -175,7 +184,7 @@ async def test_uvicorn_configured_on_unix_socket():
         patch("unitelabs.opentrons_ot2.Connector", return_value=MagicMock()),
         patch(
             "uvicorn.Server",
-            return_value=MagicMock(startup=AsyncMock(), main_loop=AsyncMock(), shutdown=AsyncMock()),
+            return_value=MagicMock(startup=AsyncMock(), main_loop=AsyncMock(), shutdown=AsyncMock(), should_exit=False),
         ),
     ):
         gen = create_app(_CONFIG)
@@ -197,6 +206,71 @@ async def test_uvicorn_startup_and_main_loop_started():
     async with _run() as r:
         r.uv_server.startup.assert_awaited_once()
         r.uv_server.main_loop.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_robot_server_startup_failure_raises():
+    """A failed robot-server lifespan startup raises a clear error instead of continuing."""
+
+    async def _failed_startup():
+        # What uvicorn does when the ASGI lifespan reports startup failure.
+        mock_uv_server.should_exit = True
+
+    mock_uv_server = MagicMock()
+    mock_uv_server.should_exit = False
+    mock_uv_server.startup = AsyncMock(side_effect=_failed_startup)
+
+    with (
+        patch("opentrons.hardware_control.API.build_hardware_controller", new_callable=AsyncMock),
+        patch("unitelabs.opentrons_ot2.OT2MotionController.from_api", return_value=MagicMock()),
+        patch("uvicorn.Server", return_value=mock_uv_server),
+        patch("uvicorn.Config"),
+        pytest.raises(RuntimeError, match="robot-server failed to start"),
+    ):
+        await create_app(_CONFIG).__anext__()
+
+    deps = sys.modules["robot_server.runs.dependencies"]
+    deps.start_light_control_task.assert_not_awaited()
+
+
+# ── images directory ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_configured_images_directory_is_passed_to_robot_server():
+    """robot_server_images_directory reaches robot-server through its environment variable."""
+    config = OpentronsOt2Config(
+        use_simulator=False, with_robot_server=True, robot_server_images_directory="/data/images"
+    )
+    async with _run(config):
+        assert os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] == "/data/images"
+
+
+@pytest.mark.asyncio
+async def test_images_directory_from_environment_is_kept(monkeypatch):
+    """An images directory already set in the environment (e.g. by the systemd unit) wins."""
+    monkeypatch.setenv(ROBOT_SERVER_IMAGES_DIRECTORY_ENV, "/from/environment")
+    config = OpentronsOt2Config(
+        use_simulator=False, with_robot_server=True, robot_server_images_directory="/data/images"
+    )
+    async with _run(config):
+        assert os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] == "/from/environment"
+    assert os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] == "/from/environment"
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_images_directory_is_removed_on_shutdown(tmp_path, monkeypatch):
+    """With no images directory configured, the connector's temporary one is gone after shutdown."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr("tempfile.tempdir", None)
+
+    async with _run():
+        images_directory = Path(os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV])
+        assert images_directory.parent == tmp_path
+        assert list(tmp_path.iterdir()) == [images_directory]
+
+    assert ROBOT_SERVER_IMAGES_DIRECTORY_ENV not in os.environ
+    assert list(tmp_path.iterdir()) == []
 
 
 # ── light control ─────────────────────────────────────────────────────────────

@@ -54,5 +54,6 @@
   "serial_port": "/dev/ttyAMA0",
   "with_robot_server": true,
   "robot_server_uds": "/run/aiohttp.sock",
+  "robot_server_images_directory": "/data/images",
   "lock_timeout_s": null
 }
