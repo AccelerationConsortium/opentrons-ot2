@@ -84,11 +84,12 @@ class OpentronsOt2Config(ConnectorBaseConfig):
     robot_server_images_directory: str | None = None
     """Directory where robot-server stores captured images when with_robot_server=True.
 
-    The stock OT-2 robot-server unit means to use ``/data/images``. A value of
-    ``OT_ROBOT_SERVER_images_directory`` already in the environment, in any case, takes
-    precedence. When neither is set, the connector gives robot-server a temporary
-    directory and removes it on shutdown. Without that, robot-server creates a new
-    temporary directory on every start and never removes it.
+    On the robot this is normally left unset: robot/sila2-connector.service sets
+    ``OT_ROBOT_SERVER_images_directory=/data/images``, and a value of that variable
+    already in the environment, in any case, takes precedence. When neither is set, the
+    connector gives robot-server a temporary directory and removes it on shutdown.
+    Without that, robot-server creates a new temporary directory on every start and
+    never removes it.
     """
 
     sila_server: SiLAServerConfig = dataclasses.field(
@@ -187,8 +188,9 @@ def _robot_server_images_directory(config: OpentronsOt2Config) -> collections.ab
     Make sure robot-server has an images directory for as long as it runs.
 
     If robot-server's images directory isn't set, it makes a new temporary directory on
-    every start and never removes it. With our TMPDIR on persistent storage, those piled
-    up until the directory hit ext4's subdirectory limit and every start failed.
+    every start and never removes it. When the connector's TMPDIR was on the SD card,
+    those piled up until the directory hit ext4's subdirectory limit and every start
+    failed.
 
     A value already in the environment, in any case, is left alone: robot-server matches
     the name case-insensitively, and whichever spelling was added last would win.

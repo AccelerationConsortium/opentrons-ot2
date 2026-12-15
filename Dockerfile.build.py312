@@ -156,7 +156,7 @@ RUN AIOHTTP_NO_EXTENSIONS=1 DISABLE_SQLALCHEMY_CEXT=1 \
         "sqlalchemy==1.4.51"
 
 
-# Stage 4: Build single self-contained connector binary for cp312/armv7l using PyInstaller.
+# Stage 4: Build the self-contained connector for cp312/armv7l using PyInstaller.
 # Based on gpiod-builder: Bookworm + Python 3.12 + libgpiod.so.2 at /usr/local/lib.
 # The binary targets the new OT-2 (glibc 2.40). Bookworm glibc 2.36 < 2.40 — compatible.
 FROM gpiod-builder AS pyinstaller-builder
@@ -185,12 +185,16 @@ RUN apt-get update && \
 # Smoke-test imports before PyInstaller runs — fails fast if any package is missing.
 RUN python3 -c "import grpc, gpiod, opentrons, numpy, robot_server, unitelabs.opentrons_ot2; print('imports OK: grpc=%s numpy=%s' % (grpc.__version__, numpy.__version__))"
 
-# Build the connector binary.
+# Build the connector as a folder: /exe-output/connector/connector plus its libraries.
+# --onedir, not --onefile: a one-file executable unpacks its whole bundle (~80 MB, ~3,300
+# files) to TMPDIR on every start. On the robot that was the SD card, and a crash loop
+# turned it into terabytes of writes that wore the card out. The folder is unpacked
+# once, when robot/install.sh installs the release.
 # --add-binary bundles libgpiod.so.2 (compiled in gpiod-builder) so the extension resolves
 # it from inside the bundle via PyInstaller's LD_LIBRARY_PATH, not the system.
 RUN _PYTHON_HOST_PLATFORM=linux-armv7l \
     pyinstaller \
-        --onefile \
+        --onedir \
         --name connector \
         --collect-all opentrons \
         --collect-all opentrons_shared_data \
@@ -204,7 +208,7 @@ RUN _PYTHON_HOST_PLATFORM=linux-armv7l \
         /usr/local/bin/connector
 
 # Smoke-test the frozen binary itself — catches missing hidden imports and data files.
-RUN /exe-output/connector --help
+RUN /exe-output/connector/connector --help
 
 # Real smoke test: actually start the app with with_robot_server=true (simulator mode)
 # and confirm it reaches a running state instead of crashing during create_app(). Fully
@@ -218,7 +222,7 @@ cfg['with_robot_server'] = True; \
 cfg['robot_server_tcp_port'] = 8080; \
 cfg['sila_server']['port'] = 0; \
 json.dump(cfg, open('/tmp/smoke_config.json', 'w'))" && \
-    (timeout 20 /exe-output/connector start --app unitelabs.opentrons_ot2:create_app --config-path /tmp/smoke_config.json > /tmp/smoke.log 2>&1 &) && \
+    (timeout 20 /exe-output/connector/connector start --app unitelabs.opentrons_ot2:create_app --config-path /tmp/smoke_config.json > /tmp/smoke.log 2>&1 &) && \
     sleep 15 && \
     cat /tmp/smoke.log && \
     grep -q "SiLA server listening" /tmp/smoke.log

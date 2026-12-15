@@ -1,0 +1,31 @@
+[Unit]
+Description=SiLA2 OT-2 Connector
+After=network.target opentrons-init-connections.service
+Wants=opentrons-init-connections.service
+# Never give up for good: an unattended robot has to come back on its own.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# /var/sila2_ot2/current points at the active release (see robot/install.sh). The
+# connector is a PyInstaller one-folder build, so starting it writes nothing to the
+# SD card. The config lives outside the releases so a redeploy can change it.
+ExecStart=/var/sila2_ot2/current/connector/connector start --app unitelabs.opentrons_ot2:create_app --config-path /var/sila2_ot2/config.json
+Environment=RUNNING_ON_PI=true
+Environment=OT_SMOOTHIE_ID=AMA
+# Fixed directories for the robot-server that runs inside the connector. If either is
+# unset, robot-server makes a new temporary directory on every start and never removes
+# it. The stock opentrons-robot-server unit means to set both, but it sets
+# persistence_directory twice and never sets images_directory.
+Environment=OT_ROBOT_SERVER_images_directory=/data/images
+Environment=OT_ROBOT_SERVER_persistence_directory=/data/opentrons_robot_server
+# Back off on repeated failures: 10 s at first, growing over 6 restarts to 15 min.
+# Restarting every 5 s with no backoff ran ~1,000 times a day for months and wore
+# out an SD card. systemd only resets the restart count on a manual start or stop.
+Restart=on-failure
+RestartSec=10
+RestartSteps=6
+RestartMaxDelaySec=15min
+
+[Install]
+WantedBy=multi-user.target

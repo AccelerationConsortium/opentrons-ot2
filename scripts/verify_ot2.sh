@@ -1,5 +1,7 @@
 #!/bin/sh
-# Verify both services are up on the robot: Tailscale and the SiLA2 connector.
+# Verify both services are up on the robot: Tailscale and the SiLA2 connector. Also
+# checks that the connector hasn't been crash-looping, that / is read-only, and prints
+# how much the SD card is holding in the places that grew without limit before.
 # Every check runs regardless of whether an earlier one failed -- exits non-zero
 # only at the end, if anything failed.
 # Usage: ./scripts/verify_ot2.sh <host>
@@ -26,6 +28,25 @@ echo ""
 echo "=== SiLA2 connector ==="
 check "sila2-connector service active" systemctl is-active sila2-connector
 check "sila2-connector logs (last 20 lines)" journalctl -u sila2-connector -n 20 --no-pager
+# NRestarts counts automatic restarts since the service was last started by hand, so
+# any value above 0 means the connector has crashed at least once. Left alone, a crash
+# loop runs for months: each start writes to the SD card and adds to the journal.
+check "sila2-connector has not crashed since it was started" \
+    'n=$(systemctl show -p NRestarts --value sila2-connector); echo "NRestarts=$n"; [ "$n" -eq 0 ]'
+# findmnt isn't on the OT-2, so read the mount options from /proc/mounts. The last
+# entry for / is the one in effect.
+check "root filesystem is mounted read-only" \
+    'opts=$(awk "\$2 == \"/\" { o = \$4 } END { print o }" /proc/mounts); echo "/ is mounted $opts"; case "$opts" in ro | ro,*) ;; *) exit 1 ;; esac'
+
+echo ""
+echo "=== Storage on the SD card (for comparison between runs) ==="
+ssh "root@$HOST" '
+echo "Active release:   $(readlink /var/sila2_ot2/current) (previous: $(cat /var/sila2_ot2/previous-release 2>/dev/null || echo none))"
+echo "Journal:          $(journalctl --disk-usage | sed "s/^.*take up //")"
+echo "/data/images:     $(ls /data/images 2>/dev/null | wc -l) entries"
+echo "/data/opentrons_robot_server: $(ls /data/opentrons_robot_server 2>/dev/null | wc -l) entries"
+echo "nginx access log: $(du -k /data/nginx-access.log 2>/dev/null | cut -f1) KB"
+' || echo "(could not read storage details)"
 
 echo ""
 echo "=== opentrons HTTP API (port 31950) ==="

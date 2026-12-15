@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Breaking (deploy):** the connector is a PyInstaller one-folder build, installed once per deploy into `/var/sila2_ot2/releases/<release id>/` by `robot/install.sh`. Starting it no longer unpacks ~80 MB onto the SD card; `TMPDIR=/var/sila2_ot2/tmp` is gone
+- **Breaking (deploy):** `scripts/deploy.sh` replaces `deploy_executable.sh`, `scripts/install_connector_service.sh` and `scripts/start_connector.sh`; `scripts/setup_ot2.sh` now runs `deploy.sh`. Release tarballs carry `robot/`, `release.json` and `SHA256SUMS`
+- The systemd unit is a file (`robot/sila2-connector.service`). It backs off restarts from 10 s to 15 min instead of restarting every 5 s, and sets robot-server's images and persistence directories (`/data/images`, `/data/opentrons_robot_server`)
+- Journal limited to 200 MB (`robot/journald-sila2.conf`)
+- `config/ot2_config.json` no longer sets `robot_server_images_directory`; the unit sets it
+
+### Added
+
+- Rollback: `scripts/deploy.sh <host> --release <release id>`
+- `verify_ot2.sh` fails when the connector has restarted since it was started or `/` is writable, and prints release, journal and storage sizes
+
+### Fixed
+
+- A connector crash loop wore out an OT-2's SD card: ~30,000 starts in a month, each unpacking the one-file executable onto the card
+- robot-server created a new images directory on every start and never removed it, until the directory hit ext4's subdirectory limit
+- Deploy and mode-switch scripts left `/` mounted read-write
+
 ## [0.6.0] - 2026-11-24
 
 ### Added
