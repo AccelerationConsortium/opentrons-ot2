@@ -37,8 +37,9 @@ _CONFIG = OpentronsOt2Config(use_simulator=False, with_robot_server=True, robot_
 
 @pytest.fixture(autouse=True)
 def _clear_images_directory_env(monkeypatch):
-    """Start each test without OT_ROBOT_SERVER_images_directory set."""
+    """Start each test without OT_ROBOT_SERVER_images_directory set, in any case."""
     monkeypatch.delenv(ROBOT_SERVER_IMAGES_DIRECTORY_ENV, raising=False)
+    monkeypatch.delenv(ROBOT_SERVER_IMAGES_DIRECTORY_ENV.upper(), raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -209,8 +210,13 @@ async def test_uvicorn_startup_and_main_loop_started():
 
 
 @pytest.mark.asyncio
-async def test_robot_server_startup_failure_raises():
-    """A failed robot-server lifespan startup raises a clear error instead of continuing."""
+async def test_robot_server_startup_failure_raises(tmp_path, monkeypatch):
+    """A failed robot-server lifespan startup raises a clear error instead of continuing.
+
+    The connector's temporary images directory is removed on the way out.
+    """
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr("tempfile.tempdir", None)
 
     async def _failed_startup():
         # What uvicorn does when the ASGI lifespan reports startup failure.
@@ -231,6 +237,8 @@ async def test_robot_server_startup_failure_raises():
 
     deps = sys.modules["robot_server.runs.dependencies"]
     deps.start_light_control_task.assert_not_awaited()
+    assert ROBOT_SERVER_IMAGES_DIRECTORY_ENV not in os.environ
+    assert list(tmp_path.iterdir()) == []
 
 
 # ── images directory ──────────────────────────────────────────────────────────
@@ -256,6 +264,23 @@ async def test_images_directory_from_environment_is_kept(monkeypatch):
     async with _run(config):
         assert os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] == "/from/environment"
     assert os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] == "/from/environment"
+
+
+@pytest.mark.asyncio
+async def test_images_directory_from_environment_in_other_case_is_kept(monkeypatch):
+    """A differently-cased variable is left alone, and no second spelling is added.
+
+    robot-server matches the name case-insensitively, so a second spelling could
+    replace the one that was already set.
+    """
+    upper_case_name = ROBOT_SERVER_IMAGES_DIRECTORY_ENV.upper()
+    monkeypatch.setenv(upper_case_name, "/from/environment")
+    config = OpentronsOt2Config(
+        use_simulator=False, with_robot_server=True, robot_server_images_directory="/data/images"
+    )
+    async with _run(config):
+        assert os.environ[upper_case_name] == "/from/environment"
+        assert ROBOT_SERVER_IMAGES_DIRECTORY_ENV not in os.environ
 
 
 @pytest.mark.asyncio

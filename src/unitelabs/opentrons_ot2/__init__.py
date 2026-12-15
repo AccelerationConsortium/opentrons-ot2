@@ -1,7 +1,10 @@
 import asyncio
 import collections.abc
+import contextlib
 import dataclasses
 import logging
+import os
+import tempfile
 from importlib.metadata import version
 
 from unitelabs.cdk import Connector, ConnectorBaseConfig, SiLAServerConfig
@@ -29,9 +32,8 @@ log = logging.getLogger(__name__)
 
 __version__ = version("unitelabs-opentrons-ot2")
 
-# robot-server's settings variable for its images directory. robot-server itself
-# ignores case here, but os.environ doesn't. We use the mixed case that Opentrons'
-# systemd units use, so the connector notices a value set the same way.
+# robot-server's settings variable for its images directory, spelled the way Opentrons'
+# systemd units spell it. robot-server matches the name case-insensitively.
 ROBOT_SERVER_IMAGES_DIRECTORY_ENV = "OT_ROBOT_SERVER_images_directory"
 
 
@@ -82,10 +84,11 @@ class OpentronsOt2Config(ConnectorBaseConfig):
     robot_server_images_directory: str | None = None
     """Directory where robot-server stores captured images when with_robot_server=True.
 
-    The stock OT-2 robot-server unit means to use ``/data/images``. When this is None
-    and ``OT_ROBOT_SERVER_images_directory`` isn't set in the environment, the connector
-    gives robot-server a temporary directory and removes it on shutdown. Without that,
-    robot-server creates a new temporary directory on every start and never removes it.
+    The stock OT-2 robot-server unit means to use ``/data/images``. A value of
+    ``OT_ROBOT_SERVER_images_directory`` already in the environment, in any case, takes
+    precedence. When neither is set, the connector gives robot-server a temporary
+    directory and removes it on shutdown. Without that, robot-server creates a new
+    temporary directory on every start and never removes it.
     """
 
     sila_server: SiLAServerConfig = dataclasses.field(
@@ -123,8 +126,9 @@ async def create_app(config: OpentronsOt2Config) -> collections.abc.AsyncGenerat
     )
 
     if config.with_robot_server:
-        async for connector in _create_app_with_robot_server(config):
-            yield connector
+        with _robot_server_images_directory(config):
+            async for connector in _create_app_with_robot_server(config):
+                yield connector
         return
 
     motion_controller = await OT2MotionController.build(
@@ -177,6 +181,41 @@ async def create_app(config: OpentronsOt2Config) -> collections.abc.AsyncGenerat
     await motion_controller.disconnect()
 
 
+@contextlib.contextmanager
+def _robot_server_images_directory(config: OpentronsOt2Config) -> collections.abc.Iterator[None]:
+    """
+    Make sure robot-server has an images directory for as long as it runs.
+
+    If robot-server's images directory isn't set, it makes a new temporary directory on
+    every start and never removes it. With our TMPDIR on persistent storage, those piled
+    up until the directory hit ext4's subdirectory limit and every start failed.
+
+    A value already in the environment, in any case, is left alone: robot-server matches
+    the name case-insensitively, and whichever spelling was added last would win.
+    Otherwise this uses ``config.robot_server_images_directory``, or a temporary
+    directory that's removed when the context exits.
+    """
+    already_set = [name for name in os.environ if name.lower() == ROBOT_SERVER_IMAGES_DIRECTORY_ENV.lower()]
+    if already_set:
+        log.info("robot-server images directory: %s (from %s)", os.environ[already_set[0]], already_set[0])
+        yield
+        return
+
+    if config.robot_server_images_directory is not None:
+        os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] = config.robot_server_images_directory
+        log.info("robot-server images directory: %s", config.robot_server_images_directory)
+        yield
+        return
+
+    with tempfile.TemporaryDirectory(prefix="sila2-ot2-robot-server-images-") as images_directory:
+        os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] = images_directory
+        log.info("robot-server images directory: %s (temporary)", images_directory)
+        try:
+            yield
+        finally:
+            del os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV]
+
+
 async def _create_app_with_robot_server(
     config: OpentronsOt2Config,
 ) -> collections.abc.AsyncGenerator[Connector, None]:
@@ -215,9 +254,6 @@ async def _create_app_with_robot_server(
     deferred to this function so that the rest of the package can be imported in a dev
     environment without robot-server installed.
     """
-    import os
-    import tempfile
-
     import uvicorn
     from opentrons.hardware_control import API
 
@@ -228,20 +264,6 @@ async def _create_app_with_robot_server(
     if not config.use_simulator:
         os.environ.setdefault("RUNNING_ON_PI", "true")
         os.environ.setdefault("OT_SMOOTHIE_ID", "AMA")
-
-    # robot-server reads its images directory from this variable when its lifespan
-    # starts. If it's unset, robot-server makes a new temporary directory on every start
-    # and never removes it. With our TMPDIR on persistent storage, those piled up until
-    # the directory hit ext4's subdirectory limit and every start failed.
-    images_tmp: tempfile.TemporaryDirectory[str] | None = None
-    if config.robot_server_images_directory is not None:
-        os.environ.setdefault(ROBOT_SERVER_IMAGES_DIRECTORY_ENV, config.robot_server_images_directory)
-    elif ROBOT_SERVER_IMAGES_DIRECTORY_ENV not in os.environ:
-        # If startup fails before the cleanup at the end of this function, the
-        # TemporaryDirectory finalizer still removes the directory at interpreter exit.
-        images_tmp = tempfile.TemporaryDirectory(prefix="sila2-ot2-robot-server-images-")
-        os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] = images_tmp.name
-    log.info("robot-server images directory: %s", os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV])
 
     from robot_server.hardware import _hw_api_accessor, _init_task_accessor  # type: ignore[import]
     from robot_server.app import app as robot_server_app  # type: ignore[import]
@@ -369,7 +391,3 @@ async def _create_app_with_robot_server(
     # The shared HardwareControlAPI owns the modules it attached, so its clean_up()
     # closes their serial ports — the module-backed controllers do not own them.
     await shared_hardware.clean_up()
-
-    if images_tmp is not None:
-        images_tmp.cleanup()
-        del os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV]
