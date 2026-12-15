@@ -103,12 +103,12 @@ images.
   `libgpiod.so.2`. (`_internal/` only arrived in PyInstaller 6.) Point both smoke
   tests, `--help` and the simulator start, at `/exe-output/connector/connector`.
 - `.github/workflows/build-ot2-arm-wheels.yml`: copy the whole folder out of the
-  container. In the "Tar connector binaries" step, **run
-  `chmod +x connector/connector` before tarring.** `actions/upload-artifact`
-  drops file modes, and the robot can't run the file without it. Then write
-  `SHA256SUMS` covering every file, and publish
-  `ot2-connector-arm-py310.tar.gz` and `ot2-connector-arm-py312.tar.gz` with this
-  layout:
+  container, write `SHA256SUMS` covering every file, and **tar it in the build
+  job itself**, before `actions/upload-artifact` (which drops file modes) sees
+  it. That keeps the executable bit, and makes every run's artifact, branch runs
+  included, a tarball `deploy.sh --artifact` can install. The publish job only
+  republishes the two tarballs as `ot2-connector-arm-py310.tar.gz` and
+  `ot2-connector-arm-py312.tar.gz`, with this layout:
 
   ```text
   connector/              PyInstaller one-folder output

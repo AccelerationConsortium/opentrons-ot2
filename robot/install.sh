@@ -81,8 +81,9 @@ if [ -n "$TARBALL" ]; then
             rm -rf "$RELEASE.tmp"
             exit 1
         fi
-        # The release tarball should already have this set, but GitHub's artifact upload
-        # drops file modes, so set it again rather than fail on "Permission denied".
+        # CI's tarballs keep the executable bit, but one rebuilt from a downloaded
+        # GitHub artifact wouldn't (artifact upload drops file modes). Setting it here
+        # is cheaper than failing on "Permission denied".
         chmod +x "$RELEASE.tmp/connector/connector"
 
         # This only shows that the executable starts on this robot and finds its

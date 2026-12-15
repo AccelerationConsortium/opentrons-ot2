@@ -38,7 +38,9 @@ jobs:
           cache-to: type=gha,mode=max
 
       # The release layout robot/install.sh expects: the PyInstaller folder, the robot/
-      # files, the default config and release.json. SHA256SUMS is added when publishing.
+      # files, the default config, release.json and SHA256SUMS. It's tarred here, before
+      # upload-artifact (which drops file modes) sees it, so every run's artifact can be
+      # deployed as it is with scripts/deploy.sh --artifact.
       - name: Collect connector release (py310)
         run: |
           mkdir -p dist_connector
@@ -48,7 +50,10 @@ jobs:
           cp -R robot dist_connector/robot
           cp config/ot2_config.json dist_connector/ot2_config.json
           printf '{"releaseId": "%s", "python": "3.10"}\n' "$GITHUB_SHA" > dist_connector/release.json
-          ls -la dist_connector/ dist_connector/connector/ | head -40
+          # robot/install.sh checks every file against this before using the release.
+          (cd dist_connector && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar czf ot2-connector-arm-py310.tar.gz -C dist_connector .
+          ls -la dist_connector/ ot2-connector-arm-py310.tar.gz
 
       - name: Smoke-test connector binary (py310)
         run: docker run --rm --platform linux/arm/v7 ot2-exe-builder /exe-output/connector/connector --help
@@ -57,7 +62,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ot2-connector-arm-py310
-          path: dist_connector/
+          path: ot2-connector-arm-py310.tar.gz
           retention-days: 28
 
   # New OT-2: Python 3.12, Buildroot, glibc 2.40.
@@ -94,7 +99,10 @@ jobs:
           cp -R robot dist_connector_py312/robot
           cp config/ot2_config.json dist_connector_py312/ot2_config.json
           printf '{"releaseId": "%s", "python": "3.12"}\n' "$GITHUB_SHA" > dist_connector_py312/release.json
-          ls -la dist_connector_py312/ dist_connector_py312/connector/ | head -40
+          # robot/install.sh checks every file against this before using the release.
+          (cd dist_connector_py312 && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar czf ot2-connector-arm-py312.tar.gz -C dist_connector_py312 .
+          ls -la dist_connector_py312/ ot2-connector-arm-py312.tar.gz
 
       - name: Smoke-test connector binary (py312)
         run: docker run --rm --platform linux/arm/v7 ot2-exe-builder-py312 /exe-output/connector/connector --help
@@ -103,7 +111,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ot2-connector-arm-py312
-          path: dist_connector_py312/
+          path: ot2-connector-arm-py312.tar.gz
           retention-days: 28
 
   # Publishes both connector releases to a rolling "ot2-latest" release so
@@ -118,26 +126,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Each build job uploaded its release tarball; publish them as they are.
       - uses: actions/download-artifact@v4
         with:
-          name: ot2-connector-arm-py310
-          path: dist_connector
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: ot2-connector-arm-py312
-          path: dist_connector_py312
-
-      - name: Tar connector releases
-        run: |
-          for dir in dist_connector dist_connector_py312; do
-            # upload-artifact drops file modes, so the executable bits are gone by now.
-            chmod +x "$dir/connector/connector" "$dir/robot/install.sh"
-            # robot/install.sh checks every file against this before using the release.
-            (cd "$dir" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
-          done
-          tar czf ot2-connector-arm-py310.tar.gz -C dist_connector .
-          tar czf ot2-connector-arm-py312.tar.gz -C dist_connector_py312 .
+          pattern: ot2-connector-arm-*
+          merge-multiple: true
 
       - name: Publish/update rolling release
         uses: softprops/action-gh-release@v2

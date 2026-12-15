@@ -36,8 +36,8 @@ echo "mount $*" >> "$STUB_LOG"
 if [ -n "${STUB_FAIL_RO:-}" ] && [ "$2" = "remount,ro" ]; then exit 1; fi
 exit 0
 """
-# Stands in for the PyInstaller executable. Shipped without the executable bit, the way
-# it arrives after GitHub's artifact upload.
+# Stands in for the PyInstaller executable. Shipped without the executable bit, as in a
+# tarball rebuilt from a downloaded GitHub artifact, to check install.sh sets it.
 CONNECTOR_STUB = "#!/bin/sh\necho connector-stub\n"
 
 
