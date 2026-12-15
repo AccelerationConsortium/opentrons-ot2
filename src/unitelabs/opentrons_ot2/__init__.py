@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import logging
 import os
+import sys
 import tempfile
 from importlib.metadata import version
 
@@ -125,6 +126,7 @@ async def create_app(config: OpentronsOt2Config) -> collections.abc.AsyncGenerat
         config.use_simulator,
         config.serial_port,
     )
+    _restore_library_path_for_child_processes()
 
     if config.with_robot_server:
         with _robot_server_images_directory(config):
@@ -180,6 +182,28 @@ async def create_app(config: OpentronsOt2Config) -> collections.abc.AsyncGenerat
     for mc in module_controllers:
         await mc.disconnect()
     await motion_controller.disconnect()
+
+
+def _restore_library_path_for_child_processes() -> None:
+    """
+    Put back the LD_LIBRARY_PATH the connector was started with, in a PyInstaller build.
+
+    PyInstaller's bootloader points LD_LIBRARY_PATH at the bundle so the connector finds
+    its own libraries, and saves the original value in LD_LIBRARY_PATH_ORIG. Programs the
+    connector starts inherit the bundle's path, so system tools that robot-server runs
+    load the bundle's libraries instead of their own. On the OT-2, hostnamectl then fails
+    on the bundled libcrypto (``OPENSSL_3.4.0 not found``) and GET /health returns 500.
+
+    The dynamic loader only reads LD_LIBRARY_PATH when a process starts, so changing it
+    here doesn't affect the libraries the connector itself loads.
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    original = os.environ.get("LD_LIBRARY_PATH_ORIG")
+    if original is None:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        os.environ["LD_LIBRARY_PATH"] = original
 
 
 @contextlib.contextmanager
