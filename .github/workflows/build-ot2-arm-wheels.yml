@@ -153,7 +153,12 @@ jobs:
         with:
           tag_name: ot2-latest
           name: "OT-2 connector (latest main)"
-          body: "Automatically updated on every push to main. Built from ${{ github.sha }}."
+          body: |
+            Automatically updated on every push to main. Built from ${{ github.sha }}.
+
+            Install with `sh scripts/deploy.sh <host>` from a current checkout.
+
+            **Robots deployed with v0.6.0 or earlier (`deploy_executable.sh` / `install_connector_service.sh`) can wear out their SD card** if the connector fails to start: the old unit restarts it every 5 s and each start unpacks ~80 MB onto the card. Check with `systemctl show -p NRestarts --value sila2-connector` on the robot and redeploy with `deploy.sh`. The old installer can't install this release format and stops with "connector binary not found" before touching the robot.
           make_latest: true
           files: |
             ot2-connector-arm-py310.tar.gz

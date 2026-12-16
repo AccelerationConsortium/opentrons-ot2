@@ -4,6 +4,25 @@ A SiLA2 connector for the Opentrons OT-2 liquid handling robot that also replace
 standard Opentrons robot-server HTTP API. Both servers share a single hardware driver
 instance so they cannot conflict over the serial port.
 
+> [!WARNING]
+> **Robots deployed with the old installer (`deploy_executable.sh` /
+> `install_connector_service.sh`, v0.6.0 and earlier) can wear out their SD card.**
+> When the connector fails to start, the old systemd unit restarts it every 5 seconds,
+> and each start unpacks ~80 MB onto the SD card. One OT-2 ran ~30,000 starts in a
+> month (~2.4 TB written) and stopped booting.
+>
+> **Check a robot** deployed that way:
+>
+> ```sh
+> ssh root@<host> 'systemctl show -p NRestarts --value sila2-connector; ls /var/sila2_ot2/tmp | wc -l'
+> ```
+>
+> A restart count above 0, or more than a handful of entries in `tmp`, means it's
+> affected. **Fix:** redeploy with `sh scripts/deploy.sh <host>` from a current checkout.
+> Old checkouts can't deploy current releases: the old `deploy_executable.sh` stops with
+> "connector binary not found" before touching the robot. See
+> [`sd_card_wear_plan.md`](sd_card_wear_plan.md) for the details.
+
 ## Architecture
 
 This project runs two servers in the same process when deployed to a real OT-2:

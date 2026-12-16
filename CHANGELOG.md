@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notice
+
+- **Robots deployed with v0.6.0 or earlier can wear out their SD card** if the connector fails to start: the old unit restarts it every 5 s and each start unpacks ~80 MB onto the card. Check with `systemctl show -p NRestarts --value sila2-connector` on the robot, and redeploy with `scripts/deploy.sh`. The old `deploy_executable.sh` can't install the new release format and stops with "connector binary not found" before touching the robot
+
 ### Changed
 
 - **Breaking (deploy):** the connector is a PyInstaller one-folder build, installed once per deploy into `/var/sila2_ot2/releases/<release id>/` by `robot/install.sh`. Starting it no longer unpacks ~80 MB onto the SD card; `TMPDIR=/var/sila2_ot2/tmp` is gone
