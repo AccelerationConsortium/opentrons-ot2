@@ -1,7 +1,8 @@
 # Plan: Stop the connector from wearing out the OT-2's SD card, and clean up the install
 
-Status: implemented on `fix/robot-server-images-dir`, 2026-12-15, after one review
-(findings folded in below). Not yet built in CI or run on a robot.
+Status: merged to `main` in #54 (2026-12-16) and running on Charlie (release
+`3db429e`, the same connector code as `main`'s `1bf231e`). See "After implementation"
+below for what the first builds and the hardware deploy turned up.
 
 Differences from the plan as written:
 
@@ -10,6 +11,71 @@ Differences from the plan as written:
   count, so any later restart is a crash.
 - `deploy.sh` copies `install.sh` alongside the tarball instead of extracting it on the
   robot, and passes the release id, tarball and config path to it as arguments.
+
+## After implementation
+
+### Recovering Charlie
+
+- The old card read normally except its boot partition, which read at about
+  100 kB/s. The root filesystem still had the journal from the interrupted deploy
+  on 2026-12-03 unreplayed, so the robot hadn't mounted `/` since then. All
+  partitions read back without errors.
+- The card was imaged partition by partition (including the extended-partition
+  tables, which sit in the gaps before `s5` and `s6`) into `~/ot2-sd-clone/`, with
+  `sila2-connector` disabled in the copy, and written to a new 32 GB card. The robot
+  booted from it with the same contents, including its name ("Charlie").
+- Not checked: Charlie's calibration. The connector logs "Deck calibration not found"
+  and pipette offsets of (0, 0, 0) at startup. The copy is byte-for-byte, so this was
+  the state of the old card too; whether the robot was ever calibrated, or the files
+  live somewhere this code doesn't read, is an open question.
+- The UGREEN hub's SD slot dropped both cards repeatedly. Use the Mac's own slot
+  (with a microSD adapter) for anything that has to read or write a whole card.
+
+### CI
+
+The first builds of the branch failed for reasons unrelated to the change itself:
+
+- **libgpiod download.** `mirrors.edge.kernel.org` returns 404 for
+  `libgpiod-1.6.3.tar.gz`, which breaks both builds whenever the Docker cache misses.
+  Both Dockerfiles now download it from `cdn.kernel.org` (`2f8c9e2`).
+- **Runners without 32-bit ARM.** Some `ubuntu-24.04-arm` runners can't run arm/v7
+  binaries, and the build fails at its first `RUN` with
+  `exec /bin/sh: exec format error`. Which runner a job gets is up to GitHub. The
+  jobs now register QEMU first (`264e344`), so those runners fall back to
+  emulation. An emulated py312 build takes about 45 minutes instead of 8.
+- **Smoke test timing.** The simulator smoke test slept a fixed 15 s before looking
+  for "SiLA server listening"; under emulation the connector wasn't there yet. It now
+  polls for up to 2 minutes (`3db429e`).
+- **Deployable branch artifacts.** Checksums and the tarball were only made in the
+  publish job, which runs on `main`. Each build job now tars its own release before
+  upload (`4f82b3f`), so any run's artifact works with `deploy.sh --artifact`.
+- GitHub doesn't let `main` use Docker layers cached on a feature branch, so the first
+  `main` build after a merge rebuilds everything, including Python and grpc for py310.
+
+### First hardware deploy
+
+- `deploy.sh` installed release `2f8c9e2` in 1:40. `/` was read-only afterwards, the
+  connector found both pipettes, the SiLA server came up on 50051, and robot-server
+  on `/run/aiohttp.sock`. Nothing homed or moved. It then ran for about 15.5 hours
+  with no failures and no restarts.
+- **`GET /health` returned 500.** robot-server runs the system's `hostnamectl`, which
+  inherited the `LD_LIBRARY_PATH` PyInstaller sets for the connector, loaded the
+  bundle's `libcrypto.so.3` and failed with `OPENSSL_3.4.0 not found`. `create_app`
+  now restores the original library path before anything starts child processes
+  (`967bc6f`). The old one-file build bundled the same `libcrypto`; whether it passed
+  the bundle's path on to child processes too wasn't checked. With release
+  `3db429e`, `/health` returns 200.
+- **`POST /runs` in `verify_ot2.sh` always failed** because it sent `{}`; robot-server
+  9.0.0 requires `{"data": {}}`. Fixed in #55.
+- Tailscale isn't running on Charlie. That predates this work and isn't covered here.
+
+### Old installs
+
+Robots still running the old unit keep the 5 s restart loop until they're redeployed.
+The README, the CHANGELOG and the `ot2-latest` release description carry a warning
+with the check (`NRestarts`, entries in `/var/sila2_ot2/tmp`) and the fix. Old
+checkouts can't install the new release format: the old `deploy_executable.sh` stops
+with "connector binary not found" before it touches the robot.
 
 ## What happened
 
@@ -313,17 +379,15 @@ Keep the current checks, and add:
 
 ## Rollout for Charlie
 
-1. Land the PR. CI publishes the one-folder tarballs to `ot2-latest`.
-2. Write the cloned SD image (`~/ot2-sd-clone/ot2-charlie-clone.img`) to the new
-   card. `sila2-connector` is already disabled in that image, and the stock
-   hardware services were disabled by the old installer. So the robot comes up
-   with networking, SSH and the update server, but **nothing driving the
-   hardware**.
-3. Boot. Check that `340154.local` answers on `en7` and accepts SSH.
-4. Run `scripts/deploy.sh 340154.local`.
-5. Watch `NRestarts`, journal size and folder counts for a day.
-6. Run the printed clean-up commands by hand once the new release is confirmed
-   working, including truncating `/data/nginx-access.log`.
+1. ~~Write the cloned SD image to the new card~~ (done; booted 2026-12-15).
+2. ~~Boot and check that `340154.local` answers on `en7` and accepts SSH~~ (done).
+3. ~~Deploy~~: branch builds `2f8c9e2`, then `3db429e` (done; `/health` 200).
+4. ~~Land the PR~~ (#54, merged 2026-12-16).
+5. Deploy `main`'s build from `ot2-latest` once it's published:
+   `scripts/deploy.sh 169.254.219.17`.
+6. Watch `NRestarts`, journal size and folder counts for a day.
+7. Run the printed clean-up commands by hand once that's confirmed, including
+   truncating `/data/nginx-access.log` (48 MB on Charlie).
 
 ## Flex follow-up (other repo, not in this PR)
 
@@ -340,10 +404,12 @@ per-start writes. It still needs:
 
 ## Open risks
 
-- Not checked: whether the one-folder build behaves exactly like one-file at
-  runtime. Paths are the main risk, `sys._MEIPASS` and the bundled
-  `libgpiod.so.2`. The CI simulator start covers most of it. The first real
-  hardware start is the actual test.
+- The one-folder build has run on hardware (data paths, `libgpiod`, robot-server,
+  SiLA). One difference from one-file showed up there: the library path reaching
+  child processes (see "First hardware deploy"). Other differences may only show up
+  in features not exercised yet, such as modules or protocol runs.
+- CI build time depends on which runner GitHub assigns. A self-hosted ARM runner with
+  32-bit support would make it predictable.
 - The robot-server database location changes, so run history from the stock
   service (in `/data/images/robot_server.db`) doesn't carry over.
 - An OT-2 software update replaces `/` and with it the unit file and journald
