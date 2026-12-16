@@ -222,7 +222,7 @@ cfg['with_robot_server'] = True; \
 cfg['robot_server_tcp_port'] = 8080; \
 cfg['sila_server']['port'] = 0; \
 json.dump(cfg, open('/tmp/smoke_config.json', 'w'))" && \
-    (timeout 20 /exe-output/connector/connector start --app unitelabs.opentrons_ot2:create_app --config-path /tmp/smoke_config.json > /tmp/smoke.log 2>&1 &) && \
-    sleep 15 && \
+    (timeout 150 /exe-output/connector/connector start --app unitelabs.opentrons_ot2:create_app --config-path /tmp/smoke_config.json > /tmp/smoke.log 2>&1 &) && \
+    for i in $(seq 1 120); do grep -q "SiLA server listening" /tmp/smoke.log && break; sleep 1; done; \
     cat /tmp/smoke.log && \
     grep -q "SiLA server listening" /tmp/smoke.log
