@@ -1,7 +1,11 @@
 import asyncio
 import collections.abc
+import contextlib
 import dataclasses
 import logging
+import os
+import sys
+import tempfile
 from importlib.metadata import version
 
 from unitelabs.cdk import Connector, ConnectorBaseConfig, SiLAServerConfig
@@ -28,6 +32,10 @@ from .io import (
 log = logging.getLogger(__name__)
 
 __version__ = version("unitelabs-opentrons-ot2")
+
+# robot-server's settings variable for its images directory, spelled the way Opentrons'
+# systemd units spell it. robot-server matches the name case-insensitively.
+ROBOT_SERVER_IMAGES_DIRECTORY_ENV = "OT_ROBOT_SERVER_images_directory"
 
 
 @dataclasses.dataclass
@@ -74,6 +82,17 @@ class OpentronsOt2Config(ConnectorBaseConfig):
     Useful for simulator/testing environments where a Unix socket is not needed.
     """
 
+    robot_server_images_directory: str | None = None
+    """Directory where robot-server stores captured images when with_robot_server=True.
+
+    On the robot this is normally left unset: robot/sila2-connector.service sets
+    ``OT_ROBOT_SERVER_images_directory=/data/images``, and a value of that variable
+    already in the environment, in any case, takes precedence. When neither is set, the
+    connector gives robot-server a temporary directory and removes it on shutdown.
+    Without that, robot-server creates a new temporary directory on every start and
+    never removes it.
+    """
+
     sila_server: SiLAServerConfig = dataclasses.field(
         default_factory=lambda: SiLAServerConfig(
             name="Opentrons OT-2",
@@ -107,10 +126,12 @@ async def create_app(config: OpentronsOt2Config) -> collections.abc.AsyncGenerat
         config.use_simulator,
         config.serial_port,
     )
+    _restore_library_path_for_child_processes()
 
     if config.with_robot_server:
-        async for connector in _create_app_with_robot_server(config):
-            yield connector
+        with _robot_server_images_directory(config):
+            async for connector in _create_app_with_robot_server(config):
+                yield connector
         return
 
     motion_controller = await OT2MotionController.build(
@@ -163,6 +184,64 @@ async def create_app(config: OpentronsOt2Config) -> collections.abc.AsyncGenerat
     await motion_controller.disconnect()
 
 
+def _restore_library_path_for_child_processes() -> None:
+    """
+    Put back the LD_LIBRARY_PATH the connector was started with, in a PyInstaller build.
+
+    PyInstaller's bootloader points LD_LIBRARY_PATH at the bundle so the connector finds
+    its own libraries, and saves the original value in LD_LIBRARY_PATH_ORIG. Programs the
+    connector starts inherit the bundle's path, so system tools that robot-server runs
+    load the bundle's libraries instead of their own. On the OT-2, hostnamectl then fails
+    on the bundled libcrypto (``OPENSSL_3.4.0 not found``) and GET /health returns 500.
+
+    The dynamic loader only reads LD_LIBRARY_PATH when a process starts, so changing it
+    here doesn't affect the libraries the connector itself loads.
+    """
+    if not getattr(sys, "frozen", False):
+        return
+    original = os.environ.get("LD_LIBRARY_PATH_ORIG")
+    if original is None:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    else:
+        os.environ["LD_LIBRARY_PATH"] = original
+
+
+@contextlib.contextmanager
+def _robot_server_images_directory(config: OpentronsOt2Config) -> collections.abc.Iterator[None]:
+    """
+    Make sure robot-server has an images directory for as long as it runs.
+
+    If robot-server's images directory isn't set, it makes a new temporary directory on
+    every start and never removes it. When the connector's TMPDIR was on the SD card,
+    those piled up until the directory hit ext4's subdirectory limit and every start
+    failed.
+
+    A value already in the environment, in any case, is left alone: robot-server matches
+    the name case-insensitively, and whichever spelling was added last would win.
+    Otherwise this uses ``config.robot_server_images_directory``, or a temporary
+    directory that's removed when the context exits.
+    """
+    already_set = [name for name in os.environ if name.lower() == ROBOT_SERVER_IMAGES_DIRECTORY_ENV.lower()]
+    if already_set:
+        log.info("robot-server images directory: %s (from %s)", os.environ[already_set[0]], already_set[0])
+        yield
+        return
+
+    if config.robot_server_images_directory is not None:
+        os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] = config.robot_server_images_directory
+        log.info("robot-server images directory: %s", config.robot_server_images_directory)
+        yield
+        return
+
+    with tempfile.TemporaryDirectory(prefix="sila2-ot2-robot-server-images-") as images_directory:
+        os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV] = images_directory
+        log.info("robot-server images directory: %s (temporary)", images_directory)
+        try:
+            yield
+        finally:
+            del os.environ[ROBOT_SERVER_IMAGES_DIRECTORY_ENV]
+
+
 async def _create_app_with_robot_server(
     config: OpentronsOt2Config,
 ) -> collections.abc.AsyncGenerator[Connector, None]:
@@ -201,8 +280,6 @@ async def _create_app_with_robot_server(
     deferred to this function so that the rest of the package can be imported in a dev
     environment without robot-server installed.
     """
-    import os
-
     import uvicorn
     from opentrons.hardware_control import API
 
@@ -280,6 +357,12 @@ async def _create_app_with_robot_server(
     # point 4 above) and binds the socket, which is the first moment those callbacks' own
     # dependencies (namely the task runner) are guaranteed ready.
     await uv_server.startup()
+    # When robot-server's lifespan startup fails, uvicorn logs the traceback and sets
+    # should_exit instead of raising. Without this check we'd fail a few lines later
+    # with "Task runner was not initialized", which hides the real cause.
+    if uv_server.should_exit:
+        msg = "robot-server failed to start. See the 'Application startup failed' traceback above."
+        raise RuntimeError(msg)
     await start_light_control_task(robot_server_app.state, proxy)
     await mark_light_control_startup_finished(robot_server_app.state, proxy)
     robot_server_task = asyncio.create_task(uv_server.main_loop())

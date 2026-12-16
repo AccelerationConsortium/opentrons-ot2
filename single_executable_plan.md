@@ -1,5 +1,10 @@
 # Plan: Single Self-Contained Executable for OT-2
 
+> **Superseded** by [`sd_card_wear_plan.md`](sd_card_wear_plan.md) (2026-12-15). The
+> one-file build described here unpacked itself onto the SD card on every start; a crash
+> loop turned that into terabytes of writes and wore out a robot's card. The connector is
+> now a one-folder build installed once per deploy by `robot/install.sh`. Kept for history.
+
 ## Goal
 
 Replace the wheel-bundle-plus-venv deploy with a single `connector` binary.

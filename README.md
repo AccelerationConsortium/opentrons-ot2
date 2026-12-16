@@ -4,6 +4,25 @@ A SiLA2 connector for the Opentrons OT-2 liquid handling robot that also replace
 standard Opentrons robot-server HTTP API. Both servers share a single hardware driver
 instance so they cannot conflict over the serial port.
 
+> [!WARNING]
+> **Robots deployed with the old installer (`deploy_executable.sh` /
+> `install_connector_service.sh`, v0.6.0 and earlier) can wear out their SD card.**
+> When the connector fails to start, the old systemd unit restarts it every 5 seconds,
+> and each start unpacks ~80 MB onto the SD card. One OT-2 ran ~30,000 starts in a
+> month (~2.4 TB written) and stopped booting.
+>
+> **Check a robot** deployed that way:
+>
+> ```sh
+> ssh root@<host> 'systemctl show -p NRestarts --value sila2-connector; ls /var/sila2_ot2/tmp | wc -l'
+> ```
+>
+> A restart count above 0, or more than a handful of entries in `tmp`, means it's
+> affected. **Fix:** redeploy with `sh scripts/deploy.sh <host>` from a current checkout.
+> Old checkouts can't deploy current releases: the old `deploy_executable.sh` stops with
+> "connector binary not found" before touching the robot. See
+> [`sd_card_wear_plan.md`](sd_card_wear_plan.md) for the details.
+
 ## Architecture
 
 This project runs two servers in the same process when deployed to a real OT-2:
@@ -170,20 +189,23 @@ fail at import with `GLIBC_X.XX not found`. The two affected packages are:
 | `grpcio` | glibc 2.32+ | Compiled from source on Debian Stretch (glibc 2.24 cap) |
 | `rpds-py <0.30` | glibc 2.34+ | Upgrade to ≥0.30, which ships a `manylinux_2_17_armv7l` wheel (glibc 2.17+) |
 
-The connector is deployed to the robot as a single self-contained binary (built with
-PyInstaller) — no venv, no `pip`, no Python installation required on the robot at all.
-Everything the connector needs, including `opentrons` and a compatible `pydantic`, is
-bundled into that one binary; there is no venv-based deployment path.
+The connector is deployed to the robot as a self-contained PyInstaller folder — no venv,
+no `pip`, no Python installation required on the robot at all. Everything the connector
+needs, including `opentrons` and a compatible `pydantic`, is bundled into it; there is no
+venv-based deployment path. Each release is unpacked once, at deploy time, into
+`/var/sila2_ot2/releases/`, so starting the connector writes nothing to the SD card.
 
 Deployment is three scripted steps — see **[`scripts/README.md`](scripts/README.md)** for
 the full command reference:
 
 1. **Set up Tailscale** (one-time, per physical robot) — `scripts/setup_tailscale.sh`
-2. **Install the connector** (every deploy — downloads the binary, deploys it, installs
-   the systemd service) — `scripts/setup_ot2.sh <host>`
+2. **Deploy the connector** (every deploy — downloads the release, installs it with
+   `robot/install.sh`, restarts the service) — `scripts/deploy.sh <host>`
 3. **Verify everything is up** — `scripts/verify_ot2.sh <host>`
 
-`scripts/setup_ot2.sh` triggers/downloads from the **Build OT-2 ARM Wheels** GitHub
+To roll back: `scripts/deploy.sh <host> --release <release id>`.
+
+`scripts/deploy.sh` downloads from the **Build OT-2 ARM Wheels** GitHub
 Actions workflow (`.github/workflows/build-ot2-arm-wheels.yml`), which runs on a native
 `ubuntu-24.04-arm` runner (so arm32v7 containers execute without QEMU emulation) and
 compiles `grpcio` from source on Debian Buster to keep glibc symbol requirements within

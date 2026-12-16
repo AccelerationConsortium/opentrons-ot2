@@ -10,6 +10,9 @@ on:
       - 'Dockerfile.build.py312'
       - 'pyproject.toml'
       - 'src/**'
+      - 'robot/**'
+      - 'config/ot2_config.json'
+      - '.github/workflows/build-ot2-arm-wheels.yml'
 
 jobs:
   # Old OT-2: Python 3.10, Debian-based, glibc 2.25.
@@ -18,6 +21,14 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+
+      # Some ubuntu-24.04-arm runners can't run 32-bit ARM programs natively, and the
+      # build fails at its first RUN with "exec /bin/sh: exec format error". QEMU covers
+      # those runners; the ones that can run arm/v7 natively still do.
+      - name: Set up QEMU for arm/v7
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -34,34 +45,51 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Extract connector binary
+      # The release layout robot/install.sh expects: the PyInstaller folder, the robot/
+      # files, the default config, release.json and SHA256SUMS. It's tarred here, before
+      # upload-artifact (which drops file modes) sees it, so every run's artifact can be
+      # deployed as it is with scripts/deploy.sh --artifact.
+      - name: Collect connector release (py310)
         run: |
           mkdir -p dist_connector
           id=$(docker create ot2-exe-builder)
           docker cp $id:/exe-output/connector dist_connector/connector
           docker rm $id
+          cp -R robot dist_connector/robot
           cp config/ot2_config.json dist_connector/ot2_config.json
-          ls -la dist_connector/
+          printf '{"releaseId": "%s", "python": "3.10"}\n' "$GITHUB_SHA" > dist_connector/release.json
+          # robot/install.sh checks every file against this before using the release.
+          (cd dist_connector && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar czf ot2-connector-arm-py310.tar.gz -C dist_connector .
+          ls -la dist_connector/ ot2-connector-arm-py310.tar.gz
 
       - name: Smoke-test connector binary (py310)
-        run: docker run --rm --platform linux/arm/v7 ot2-exe-builder /exe-output/connector --help
+        run: docker run --rm --platform linux/arm/v7 ot2-exe-builder /exe-output/connector/connector --help
 
       - name: Upload connector artifact (py310)
         uses: actions/upload-artifact@v4
         with:
           name: ot2-connector-arm-py310
-          path: dist_connector/
+          path: ot2-connector-arm-py310.tar.gz
           retention-days: 28
 
   # New OT-2: Python 3.12, Buildroot, glibc 2.40.
   # No compilation needed — grpcio has a native cp312/linux_armv7l PyPI wheel.
-  # The connector binary is fully self-contained: opentrons, numpy, gpiod, and
+  # The connector build is fully self-contained: opentrons, numpy, gpiod, and
   # pydantic are all bundled into it (see Dockerfile.build.py312's pyinstaller-builder
   # stage) — no reliance on anything present on the robot's system Python.
   build-ot2-arm-wheels-py312:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+
+      # Some ubuntu-24.04-arm runners can't run 32-bit ARM programs natively, and the
+      # build fails at its first RUN with "exec /bin/sh: exec format error". QEMU covers
+      # those runners; the ones that can run arm/v7 natively still do.
+      - name: Set up QEMU for arm/v7
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -78,27 +106,32 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Extract connector binary (py312)
+      - name: Collect connector release (py312)
         run: |
           mkdir -p dist_connector_py312
           id=$(docker create ot2-exe-builder-py312)
           docker cp $id:/exe-output/connector dist_connector_py312/connector
           docker rm $id
+          cp -R robot dist_connector_py312/robot
           cp config/ot2_config.json dist_connector_py312/ot2_config.json
-          ls -la dist_connector_py312/
+          printf '{"releaseId": "%s", "python": "3.12"}\n' "$GITHUB_SHA" > dist_connector_py312/release.json
+          # robot/install.sh checks every file against this before using the release.
+          (cd dist_connector_py312 && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          tar czf ot2-connector-arm-py312.tar.gz -C dist_connector_py312 .
+          ls -la dist_connector_py312/ ot2-connector-arm-py312.tar.gz
 
       - name: Smoke-test connector binary (py312)
-        run: docker run --rm --platform linux/arm/v7 ot2-exe-builder-py312 /exe-output/connector --help
+        run: docker run --rm --platform linux/arm/v7 ot2-exe-builder-py312 /exe-output/connector/connector --help
 
       - name: Upload connector artifact (py312)
         uses: actions/upload-artifact@v4
         with:
           name: ot2-connector-arm-py312
-          path: dist_connector_py312/
+          path: ot2-connector-arm-py312.tar.gz
           retention-days: 28
 
-  # Publishes both connector binaries to a rolling "ot2-latest" release so
-  # scripts/setup_ot2.sh can download them with plain curl -- no gh CLI / auth token
+  # Publishes both connector releases to a rolling "ot2-latest" release so
+  # scripts/deploy.sh can download them with plain curl -- no gh CLI / auth token
   # needed on the dev machine, since (unlike workflow artifacts) public-repo release
   # assets are downloadable unauthenticated. Uses tar.gz rather than zip: tar ships by
   # default on macOS, Linux, and Windows 10+, so extraction needs no extra tool either.
@@ -109,27 +142,23 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Each build job uploaded its release tarball; publish them as they are.
       - uses: actions/download-artifact@v4
         with:
-          name: ot2-connector-arm-py310
-          path: dist_connector
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: ot2-connector-arm-py312
-          path: dist_connector_py312
-
-      - name: Tar connector binaries
-        run: |
-          tar czf ot2-connector-arm-py310.tar.gz -C dist_connector .
-          tar czf ot2-connector-arm-py312.tar.gz -C dist_connector_py312 .
+          pattern: ot2-connector-arm-*
+          merge-multiple: true
 
       - name: Publish/update rolling release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ot2-latest
-          name: "OT-2 connector binary (latest main)"
-          body: "Automatically updated on every push to main. Built from ${{ github.sha }}."
+          name: "OT-2 connector (latest main)"
+          body: |
+            Automatically updated on every push to main. Built from ${{ github.sha }}.
+
+            Install with `sh scripts/deploy.sh <host>` from a current checkout.
+
+            **Robots deployed with v0.6.0 or earlier (`deploy_executable.sh` / `install_connector_service.sh`) can wear out their SD card** if the connector fails to start: the old unit restarts it every 5 s and each start unpacks ~80 MB onto the card. Check with `systemctl show -p NRestarts --value sila2-connector` on the robot and redeploy with `deploy.sh`. The old installer can't install this release format and stops with "connector binary not found" before touching the robot.
           make_latest: true
           files: |
             ot2-connector-arm-py310.tar.gz

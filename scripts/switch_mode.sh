@@ -31,7 +31,8 @@
 #   The switch enables/disables the relevant systemd units so the selected
 #   mode survives a reboot.  The OT-2 root filesystem is read-only; this
 #   script remounts it read-write before writing systemd enable/disable
-#   symlinks (the same pattern used by install_connector_service.sh).
+#   symlinks, and back to read-only when it's done (the same pattern as
+#   robot/install.sh).
 #
 # Hardware ownership
 # ------------------
@@ -69,7 +70,18 @@ if [ "\$CURRENT" = "$MODE" ]; then
     exit 0
 fi
 
-# Remount root read-write so systemd enable/disable can write symlinks.
+# Remount root read-write so systemd enable/disable can write symlinks. The traps put
+# it back to read-only when this script ends, including on an error or when the SSH
+# session drops; a signal exits rather than carrying on.
+remount_ro() {
+    sync
+    if ! mount -o remount,ro /; then
+        echo "ERROR: / is still mounted read-write. Run 'mount -o remount,ro /' on the robot." >&2
+        exit 1
+    fi
+}
+trap remount_ro EXIT
+trap 'exit 1' HUP INT TERM
 mount -o remount,rw /
 
 # Stop current mode first — GPIO lines and /dev/ttyAMA0 must be free before

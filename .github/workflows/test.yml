@@ -44,6 +44,11 @@ jobs:
       - name: Format
         run: uv run ruff format --check src
 
+      # The robot runs these under busybox sh, so check them as POSIX sh. Info-level
+      # notes are left out: deploy.sh expands values on the laptop side on purpose.
+      - name: Shellcheck
+        run: shellcheck -s sh -S warning robot/install.sh scripts/deploy.sh scripts/setup_ot2.sh
+
       - name: Test (unit + gRPC simulator)
         run: uv run pytest --cov=src --cov-report=term --cov-report=xml --junit-xml=junit.xml
 
