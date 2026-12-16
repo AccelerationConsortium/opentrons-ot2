@@ -71,11 +71,13 @@ PYEOF'
 # POST /runs is the endpoint that actually needs the light controller (see
 # _create_app_with_robot_server's docstring) -- /health alone does not exercise it.
 # Clean up the created run immediately so repeated verify runs do not accumulate.
+# robot-server rejects a body without "data" with 422 ("Field required"), so an empty
+# run is {"data": {}}, not {}. Creating and deleting it doesn't move the robot.
 check "POST /runs creates a run (201)" 'python3 <<"PYEOF"
 import json
 import urllib.request
 headers = {"Opentrons-Version": "*"}
-req = urllib.request.Request("http://localhost:31950/runs", method="POST", headers=headers, data=json.dumps({}).encode())
+req = urllib.request.Request("http://localhost:31950/runs", method="POST", headers=headers, data=json.dumps({"data": {}}).encode())
 req.add_header("Content-Type", "application/json")
 with urllib.request.urlopen(req, timeout=10) as resp:
     run_id = json.load(resp)["data"]["id"]

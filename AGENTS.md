@@ -203,6 +203,18 @@ For grpcio specifically: no pre-built manylinux armv7l wheel exists on PyPI. It 
 
 OT-2 pip.conf pitfall: The OT-2 ships `/etc/pip.conf` containing `root = /var/user-packages`. This silently redirects every `pip install` call — including inside a venv — so packages land in `/var/user-packages/var/<venv>/lib/python3.10/site-packages/` instead of the venv's own site-packages. The venv's Python never sees them and imports fail. Fix: always pass `--root /` to pip when installing into a venv on the OT-2 — this overrides the config-file root on the command line, so packages land in the venv's own site-packages. Note: `--isolated` does NOT fix this; it only suppresses user-level config (~/.pip/pip.conf), not site-level (/etc/pip.conf). Also: call the venv's pip binary directly (`"$VENV_PATH/bin/pip" install --root / ...`) rather than using `source activate`, since the install script runs under `sh` (no bash on OT-2). Do NOT use `#!/bin/bash` in scripts deployed to the OT-2.
 
+OT-2 SD Card Wear
+The OT-2 keeps `/` and `/var` on a microSD card. A connector crash loop once ran ~30,000 starts in a month, each unpacking a one-file PyInstaller bundle onto the card, and wore it out (see sd_card_wear_plan.md). Keep these in place:
+
+- Nothing may write to the SD card on every connector start. Ship PyInstaller one-folder builds, unpacked once per deploy by robot/install.sh. Never switch back to `--onefile`, and never point `TMPDIR` at `/var`.
+- robot-server gets fixed directories from robot/sila2-connector.service (`OT_ROBOT_SERVER_images_directory`, `OT_ROBOT_SERVER_persistence_directory`). When either is unset, it makes a new temporary directory on every start and never removes it.
+- Restarts back off (`RestartSteps`, `RestartMaxDelaySec`; the robot has systemd 256). Never use a short fixed `RestartSec` on its own.
+- The journal is capped by robot/journald-sila2.conf.
+- `/` is read-only. A script that remounts it read-write must put it back with a trap on EXIT that also catches HUP, INT and TERM and exits, as robot/install.sh and scripts/switch_mode.sh do.
+- Programs the frozen connector starts must not inherit PyInstaller's `LD_LIBRARY_PATH`; `create_app` restores the original. Otherwise system tools load the bundle's libraries (hostnamectl failed on the bundled libcrypto and GET /health returned 500).
+- The robot runs busybox: no bash, `findmnt`, `pkill` or `stat`. It has no real-time clock, so its time jumps at boot.
+- Deploy only with scripts/deploy.sh (rollback: `--release <id>`) and check with scripts/verify_ot2.sh, which fails on any connector restart or a writable `/`.
+
 Hardware Driver Rules
 Never use or introduce silent fallback-to-simulation patterns for hardware drivers. If hardware (GPIO, serial, etc.) fails to initialise, raise an error immediately — do not catch the exception and substitute a no-op simulator.
 Use concrete driver classes directly (e.g. GPIOCharDev), not wrapper functions with silent fallbacks (e.g. build_gpio_chardev).
